@@ -23,7 +23,7 @@ references.json    optional, later
 
 ## Manifest Schema
 
-Current schema version: `0.19.0` (every version additive; consumers check the major only).
+Current schema version: `0.20.0` (every version additive; consumers check the major only).
 
 The manifest must contain `schema_version`, `source`, and `pages`. Each page should include source entity metadata, language metadata, title/path maps, `pagedesigner_root_id`, `pagedesigner_field`, and `export_file`.
 
@@ -35,6 +35,23 @@ Schema `0.2.0` adds per page (all additive, omitted when empty):
 - `menu_links` — `[{menu_name, title, parent, weight, enabled}]`
 - `redirects` — `[{source, langcode, status_code}]` (requires the `redirect` module)
 - `content_hash` — sha1 of the page tree export, so re-exports can skip unchanged pages
+
+## Schema `0.20.0` — a media entity's terms
+
+Additive. A referenced media entity (`referenced_entity`) gains `terms`: the
+taxonomy terms it is tagged with, one entry per referenced term in field order.
+
+```jsonc
+"referenced_entity": {
+  "entity_type": "media", "id": 6467, "bundle": "image",
+  "terms": [{ "field": "field_media_category", "vocabulary": "media_category", "tid": 12, "uuid": "…", "name": "Logo" }]
+}
+```
+
+`name` is in the media's language when the term is translated; `uuid` is the
+term's, which an import of the vocabulary can keep. Media libraries
+are filtered by such categories; a consumer that recreates the media can tag it
+the same way. An untagged media has `terms: []`.
 
 ## Schema `0.19.0` — what a site shows of an author
 

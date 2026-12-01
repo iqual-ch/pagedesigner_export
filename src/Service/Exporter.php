@@ -10,6 +10,7 @@ use Drupal\Core\Entity\EntityPublishedInterface;
 use Drupal\Core\Entity\EntityTypeBundleInfoInterface;
 use Drupal\Core\Entity\EntityChangedInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\TypedData\TranslatableInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
 use Drupal\Core\Field\FieldDefinitionInterface;
@@ -130,7 +131,11 @@ class Exporter {
   // / `last_name` (from the user fields named that way) and `picture` (the
   // account's `user_picture`). A page shows its author by name and portrait,
   // and the account name alone is often just a login or an e-mail address.
-  public const MIGRATION_SCHEMA_VERSION = '0.19.0';
+  // 0.20.0 adds the taxonomy terms a referenced media entity is tagged with
+  // (`referenced_entity.terms`: field, vocabulary, tid, uuid, name). Media libraries
+  // are sorted by category; without the terms the target's media arrived
+  // untagged.
+  public const MIGRATION_SCHEMA_VERSION = '0.20.0';
 
   /**
    * Entities loaded at once by the unpaged discovery loops.
@@ -3172,7 +3177,48 @@ class Exporter {
       'source_field' => $this->getMediaSourceFieldName($media),
       'source_value' => $this->getMediaSourceValue($media),
       'files' => $files,
+      'terms' => $this->mediaTerms($media),
     ];
+  }
+
+  /**
+   * The taxonomy terms a media entity is tagged with.
+   *
+   * @param \Drupal\Core\Entity\ContentEntityInterface $media
+   *   Referenced media entity.
+   *
+   * @return array
+   *   One entry per referenced term, in field order: `field` (the media
+   *   field), `vocabulary`, `tid`, `uuid` and `name` (in the media's
+   *   language when the term has that translation).
+   */
+  protected function mediaTerms(ContentEntityInterface $media): array {
+    $terms = [];
+    $langcode = $media->language()->getId();
+    foreach ($media->getFieldDefinitions() as $fieldName => $definition) {
+      if ($definition->getType() !== 'entity_reference'
+        || (string) $definition->getSetting('target_type') !== 'taxonomy_term'
+        || $media->get($fieldName)->isEmpty()) {
+        continue;
+      }
+      foreach ($media->get($fieldName) as $item) {
+        $term = $item->entity;
+        if (!$term instanceof ContentEntityInterface) {
+          continue;
+        }
+        if ($term instanceof TranslatableInterface && $term->hasTranslation($langcode)) {
+          $term = $term->getTranslation($langcode);
+        }
+        $terms[] = [
+          'field' => $fieldName,
+          'vocabulary' => $term->bundle(),
+          'tid' => (int) $term->id(),
+          'uuid' => $term->uuid(),
+          'name' => (string) $term->label(),
+        ];
+      }
+    }
+    return $terms;
   }
 
   /**
