@@ -10,7 +10,8 @@ package stays the fallback for local clones and offline analysis.
 
 | Tool | Package equivalent | Notes |
 |---|---|---|
-| `get_migration_manifest` | `manifest.json` | + step-3 content summary; no per-page hashes (fetch trees) |
+| `get_content_inventory` | — | entity counts per bundle and domain; call it first on a large site |
+| `get_migration_manifest` | `manifest.json` | + step-3 content summary; no per-page hashes (fetch trees); `bundles` / `domain` scope it |
 | `get_page_tree` | `pages/*.json` | one tree, all translations, media URLs; returns `content_hash` for incremental sync |
 | `get_taxonomies` | `taxonomies.json` | import before nodes |
 | `get_menus` | `menus.json` | import after nodes |
