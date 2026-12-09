@@ -22,6 +22,8 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
     'type' => 'object',
     'properties' => [
       'bundle' => ['type' => 'string', 'description' => 'Optional node bundle filter (e.g. "page").'],
+      'bundles' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional: scope the manifest to these node bundles; entities of any other bundle are neither walked nor listed. See `get_content_inventory` for what a site holds.'],
+      'domain' => ['type' => 'string', 'description' => 'Optional, Domain Source sites: a domain id from `get_content_inventory`. Entities assigned to another domain are left out; unassigned ones stay.'],
       'limit' => ['type' => 'integer', 'description' => 'Optional cap on the number of Pagedesigner pages.'],
       'include_unpublished' => ['type' => 'boolean', 'description' => 'Include unpublished page translations.', 'default' => FALSE],
       'batch_size' => ['type' => 'integer', 'description' => 'Optional: page the manifest. Returns the pages and plain entities (`content.entities`) among the next `batch_size` entities by id after `after_id`, plus `paging: {after_id, next_after_id, scanned, total}`; `next_after_id` is null on the last slice. `limit` does not apply, and the step-3 counts are left out.'],

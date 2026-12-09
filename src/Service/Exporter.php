@@ -9,7 +9,9 @@ use Drupal\Core\Entity\EntityFieldManagerInterface;
 use Drupal\Core\Entity\EntityPublishedInterface;
 use Drupal\Core\Entity\EntityTypeBundleInfoInterface;
 use Drupal\Core\Entity\EntityChangedInterface;
+use Drupal\Core\Entity\EntityTypeInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\TypedData\TranslatableInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
@@ -135,7 +137,20 @@ class Exporter {
   // (`referenced_entity.terms`: field, vocabulary, tid, uuid, name). Media libraries
   // are sorted by category; without the terms the target's media arrived
   // untagged.
-  public const MIGRATION_SCHEMA_VERSION = '0.20.0';
+  // 0.21.0 lets a consumer scope the export before it reads anything:
+  // `get_content_inventory` counts the site's entities per bundle (and per
+  // domain on a Domain Source site) without loading one, and
+  // `get_migration_manifest` takes `bundles` and `domain`. A site that keeps
+  // a shop catalogue or user-generated records as nodes next to its pages
+  // otherwise has every one of them walked and exported to reach the pages.
+  // The paged manifest also leaves unpublished entities to the query now
+  // instead of loading them to find nothing exportable.
+  public const MIGRATION_SCHEMA_VERSION = '0.21.0';
+
+  /**
+   * The field Domain Source keeps an entity's canonical domain in.
+   */
+  protected const DOMAIN_SOURCE_FIELD = 'field_domain_source';
 
   /**
    * Entities loaded at once by the unpaged discovery loops.
@@ -191,6 +206,9 @@ class Exporter {
    *   Manifest options:
    *   - entity_type: Entity type ID, defaults to node.
    *   - bundle: Optional bundle filter.
+   *   - bundles: Optional list of bundles the export is scoped to.
+   *   - domain: Optional Domain Source id; entities assigned to another
+   *     domain are left out.
    *   - field: Optional pagedesigner field filter.
    *   - limit: Optional page/root limit.
    *   - include_unpublished: Include unpublished page translations.
@@ -1123,6 +1141,8 @@ class Exporter {
       : NULL;
 
     $query = $storage->getQuery()->accessCheck(FALSE)->sort($idKey, 'ASC');
+    $this->applyBundleScope($query, $entityType, $options);
+    $this->applyDomainScope($query, $entityTypeId, $options);
     $ids = $query->execute();
     $entries = [];
     $pd_fields_by_bundle = [];
@@ -1473,6 +1493,9 @@ class Exporter {
     $sanitizeLocalUrls = (bool) ($options['sanitize_local_urls'] ?? TRUE);
     $limit = isset($options['limit']) && $options['limit'] !== NULL && $options['limit'] !== '' ? (int) $options['limit'] : NULL;
     $bundles = $this->getBundles($entityTypeId, $bundleFilter);
+    if ($scopedBundles = $this->scopeBundles($options)) {
+      $bundles = array_values(array_intersect($bundles, $scopedBundles));
+    }
     $pages = [];
 
     foreach ($bundles as $bundle) {
@@ -1500,6 +1523,7 @@ class Exporter {
         $fieldGroup->exists($fieldName);
       }
       $query->condition($fieldGroup);
+      $this->applyDomainScope($query, $entityTypeId, $options);
 
       $remaining = $limit !== NULL ? $limit - count($pages) : NULL;
       if ($remaining !== NULL && $remaining <= 0) {
@@ -1609,6 +1633,14 @@ class Exporter {
     if ($bundleFilter && $bundleKey) {
       $base->condition($bundleKey, $bundleFilter);
     }
+    $this->applyBundleScope($base, $entityType, $options);
+    $this->applyDomainScope($base, $entityTypeId, $options);
+    // An entity without a published translation yields neither a page nor a
+    // plain entity; the query leaves it out instead of loading it for that.
+    $publishedKey = $entityType->getKey('published');
+    if (!$includeUnpublished && $publishedKey) {
+      $base->condition($publishedKey, 1);
+    }
     $total = (int) (clone $base)->count()->execute();
     $ids = array_values((clone $base)
       ->condition($idKey, $afterId, '>')
@@ -1656,6 +1688,179 @@ class Exporter {
         'total' => $total,
       ],
     ];
+  }
+
+  /**
+   * The bundles an export is scoped to (`bundles` option); [] for all.
+   *
+   * @param array $options
+   *   Export options.
+   *
+   * @return string[]
+   *   Bundle ids.
+   */
+  protected function scopeBundles(array $options): array {
+    $bundles = $options['bundles'] ?? [];
+    return array_values(array_unique(array_filter(array_map('strval', is_array($bundles) ? $bundles : []))));
+  }
+
+  /**
+   * Restrict an entity query to the `bundles` option.
+   */
+  protected function applyBundleScope(QueryInterface $query, EntityTypeInterface $entityType, array $options): void {
+    $bundles = $this->scopeBundles($options);
+    $bundleKey = $entityType->getKey('bundle');
+    if ($bundles && $bundleKey) {
+      $query->condition($bundleKey, $bundles, 'IN');
+    }
+  }
+
+  /**
+   * Restrict an entity query to the `domain` option (Domain Source).
+   *
+   * Leaves out the entities assigned to ANOTHER domain. An entity without a
+   * domain — a bundle that has no such field, or a node nobody assigned — is
+   * served under whichever domain is asked for and stays in.
+   */
+  protected function applyDomainScope(QueryInterface $query, string $entityTypeId, array $options): void {
+    $domain = (string) ($options['domain'] ?? '');
+    if ($domain === '' || !$this->hasDomainSource($entityTypeId)) {
+      return;
+    }
+    $query->condition($query->orConditionGroup()
+      ->condition(self::DOMAIN_SOURCE_FIELD, $domain)
+      ->notExists(self::DOMAIN_SOURCE_FIELD));
+  }
+
+  /**
+   * Whether the entity type's entities carry a Domain Source assignment.
+   */
+  protected function hasDomainSource(string $entityTypeId): bool {
+    return $this->entityTypeManager->hasDefinition('domain')
+      && isset($this->entityFieldManager->getFieldStorageDefinitions($entityTypeId)[self::DOMAIN_SOURCE_FIELD]);
+  }
+
+  /**
+   * What the site holds, counted and never loaded.
+   *
+   * The paged manifest walks every entity to tell pages from plain entities.
+   * That is the right cost for a site that is mostly pages, and the wrong one
+   * for a site that also keeps tens of thousands of products or wish lists as
+   * nodes: a consumer first needs to know what is there, to decide what it
+   * reads. Every figure here is a count query.
+   *
+   * @param array $options
+   *   Export options (entity_type).
+   *
+   * @return array
+   *   `{entity_type, total, published, bundles: [{bundle, label, total,
+   *   published, pagedesigner_fields, pagedesigner_roots, domain_field}],
+   *   domains: [{id, host, default, active, published, bundles}]}`. A bundle's
+   *   `pagedesigner_roots` counts its published entities that have a
+   *   pagedesigner root — composed or not, see stampCompositionSize().
+   *   `domains` is there on a Domain Source site only; a domain's `bundles`
+   *   maps a bundle to its published entities assigned to that domain.
+   */
+  public function contentInventory(array $options = []): array {
+    $entityTypeId = (string) ($options['entity_type'] ?? 'node');
+    $entityType = $this->entityTypeManager->getDefinition($entityTypeId, FALSE);
+    if (!$entityType || !$entityType->entityClassImplements(ContentEntityInterface::class)) {
+      throw new \Exception("Entity type is not a content entity: {$entityTypeId}");
+    }
+    $storage = $this->entityTypeManager->getStorage($entityTypeId);
+    $bundleKey = $entityType->getKey('bundle');
+    $publishedKey = $entityType->getKey('published');
+    $count = static function (array $conditions = [], array $exists = []) use ($storage): int {
+      $query = $storage->getQuery()->accessCheck(FALSE);
+      foreach ($conditions as $field => $value) {
+        $query->condition($field, $value);
+      }
+      if ($exists) {
+        $group = $query->orConditionGroup();
+        foreach ($exists as $field) {
+          $group->exists($field);
+        }
+        $query->condition($group);
+      }
+      return (int) $query->count()->execute();
+    };
+    $published = $publishedKey ? [$publishedKey => 1] : [];
+    $hasDomains = $this->hasDomainSource($entityTypeId);
+
+    $bundles = [];
+    $domainBundles = [];
+    $bundleInfo = $this->entityTypeBundleInfo->getBundleInfo($entityTypeId);
+    foreach ($this->getBundles($entityTypeId, NULL) as $bundle) {
+      $ofBundle = $bundleKey && $bundle !== $entityTypeId ? [$bundleKey => $bundle] : [];
+      $total = $count($ofBundle);
+      if (!$total) {
+        continue;
+      }
+      // Editor infrastructure, never migratable content (see
+      // discoverMigrationPages): counted nowhere, like the manifest.
+      if (str_starts_with($bundle, 'pagedesigner')) {
+        continue;
+      }
+      $pdFields = $this->getPagedesignerFields($entityTypeId, $bundle, NULL);
+      $domainField = $hasDomains
+        && isset($this->entityFieldManager->getFieldDefinitions($entityTypeId, $bundle)[self::DOMAIN_SOURCE_FIELD]);
+      if ($domainField) {
+        $domainBundles[] = $bundle;
+      }
+      $bundles[] = [
+        'bundle' => $bundle,
+        'label' => (string) ($bundleInfo[$bundle]['label'] ?? $bundle),
+        'total' => $total,
+        'published' => $count($ofBundle + $published),
+        'pagedesigner_fields' => $pdFields,
+        'pagedesigner_roots' => $pdFields ? $count($ofBundle + $published, $pdFields) : 0,
+        'domain_field' => $domainField,
+      ];
+    }
+
+    $inventory = [
+      'entity_type' => $entityTypeId,
+      'total' => array_sum(array_column($bundles, 'total')),
+      'published' => array_sum(array_column($bundles, 'published')),
+      'bundles' => $bundles,
+    ];
+    if (!$hasDomains) {
+      return $inventory;
+    }
+
+    $active = NULL;
+    try {
+      // @phpstan-ignore-next-line Optional service of the Domain module.
+      $active = \Drupal::hasService('domain.negotiator') ? \Drupal::service('domain.negotiator')->getActiveDomain() : NULL;
+    }
+    catch (\Throwable) {
+      // No active domain: every domain is reported as inactive.
+    }
+    // The active domain is reported under the host the export was asked on:
+    // that is the host its pages' relative paths resolve against, and it can
+    // differ from the domain record's when the request matched an alias.
+    $requestHost = strtolower((string) parse_url((string) $this->getBaseUrl(), PHP_URL_HOST));
+    $inventory['domains'] = [];
+    foreach ($this->entityTypeManager->getStorage('domain')->loadMultiple() as $domain) {
+      $isActive = $active !== NULL && $active->id() === $domain->id();
+      $host = strtolower((string) (method_exists($domain, 'getHostname') ? $domain->getHostname() : $domain->get('hostname')));
+      $perBundle = [];
+      foreach ($domainBundles as $bundle) {
+        $assigned = $count([$bundleKey => $bundle, self::DOMAIN_SOURCE_FIELD => $domain->id()] + $published);
+        if ($assigned) {
+          $perBundle[$bundle] = $assigned;
+        }
+      }
+      $inventory['domains'][] = [
+        'id' => (string) $domain->id(),
+        'host' => $isActive && $requestHost !== '' ? $requestHost : $host,
+        'default' => method_exists($domain, 'isDefault') && $domain->isDefault(),
+        'active' => $isActive,
+        'published' => array_sum($perBundle),
+        'bundles' => $perBundle,
+      ];
+    }
+    return $inventory;
   }
 
   /**

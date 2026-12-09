@@ -65,6 +65,9 @@ final class PagedesignerMcpOperations {
 
         case 'get_entities':
           return $this->getEntities($arguments);
+
+        case 'get_content_inventory':
+          return $this->exporter->contentInventory() + ['status' => 'ok'];
       }
     }
     catch (\Throwable $e) {
@@ -200,6 +203,12 @@ final class PagedesignerMcpOperations {
     }
     if (!empty($arguments['include_unpublished'])) {
       $options['include_unpublished'] = TRUE;
+    }
+    if (!empty($arguments['bundles']) && is_array($arguments['bundles'])) {
+      $options['bundles'] = array_values(array_map('strval', $arguments['bundles']));
+    }
+    if (!empty($arguments['domain'])) {
+      $options['domain'] = (string) $arguments['domain'];
     }
     return $options;
   }

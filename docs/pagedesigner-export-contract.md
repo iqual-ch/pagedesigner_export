@@ -23,7 +23,7 @@ references.json    optional, later
 
 ## Manifest Schema
 
-Current schema version: `0.20.0` (every version additive; consumers check the major only).
+Current schema version: `0.21.0` (every version additive; consumers check the major only).
 
 The manifest must contain `schema_version`, `source`, and `pages`. Each page should include source entity metadata, language metadata, title/path maps, `pagedesigner_root_id`, `pagedesigner_field`, and `export_file`.
 
@@ -35,6 +35,57 @@ Schema `0.2.0` adds per page (all additive, omitted when empty):
 - `menu_links` — `[{menu_name, title, parent, weight, enabled}]`
 - `redirects` — `[{source, langcode, status_code}]` (requires the `redirect` module)
 - `content_hash` — sha1 of the page tree export, so re-exports can skip unchanged pages
+
+## Schema `0.21.0` — scoping the export
+
+Additive; the package files do not change. The paged manifest walks every
+entity of the site to tell pages from plain entities. On a site that also
+keeps a product catalogue or user-generated records as nodes, that is tens of
+thousands of entities exported to reach a few hundred pages. A consumer can
+now look first and read only what it means to migrate.
+
+`get_content_inventory` counts and loads nothing:
+
+```json
+{
+  "entity_type": "node",
+  "total": 52400,
+  "published": 48100,
+  "bundles": [
+    {"bundle": "page", "label": "Page", "total": 340, "published": 310,
+     "pagedesigner_fields": ["field_pagedesigner_content"],
+     "pagedesigner_roots": 310, "domain_field": true}
+  ],
+  "domains": [
+    {"id": "example_ch", "host": "www.example.ch", "default": true,
+     "active": true, "published": 900, "bundles": {"page": 280}}
+  ]
+}
+```
+
+- A bundle without entities and the `pagedesigner*` bundles are not listed.
+- `published` counts entities with at least one published translation.
+- `pagedesigner_roots` counts the published entities that have a pagedesigner
+  root. A root can be empty; the manifest's `pagedesigner_content_count`
+  tells (schema `0.16.0`).
+- `domains` is present on a site with the Domain Source module only. `host`
+  is the domain's host on the exporting environment, `active` the domain the
+  export request was served by. A domain's `bundles` counts the published
+  entities assigned to it.
+
+`get_migration_manifest` takes two more arguments, paged or not:
+
+| Argument | Effect |
+| --- | --- |
+| `bundles` | Only entities of these bundles are walked and listed. |
+| `domain` | A domain id. Entities assigned to another domain are left out; an entity without an assignment stays. |
+
+`paging.total` and `scanned` count the scoped entities. The paged manifest
+no longer loads entities without a published translation (unless
+`include_unpublished`): they never produced a page or a plain entity.
+
+A source on an older export does not advertise `get_content_inventory` and
+ignores the two arguments.
 
 ## Schema `0.20.0` — a media entity's terms
 
